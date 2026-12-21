@@ -11,8 +11,15 @@ import { EMAIL_PATTERN, PAGES, withCount } from '@/lib/text';
 const RESEND_AFTER = 60;
 const TOO_MANY = 'Слишком много запросов на этот адрес. Попробуйте через 10 минут.';
 const FAILED = 'Не удалось отправить запрос. Проверьте почту и попробуйте ещё раз.';
+// The server refuses a document whose file is damaged instead of sending something that will not open.
+const UNAVAILABLE = 'Документ временно недоступен. Напишите нам на info@pravo-dok.ru — пришлём его вручную.';
 
-const errorText = (error: unknown) => (error instanceof ApiError && error.status === 429 ? TOO_MANY : FAILED);
+function errorText(error: unknown): string {
+  if (!(error instanceof ApiError)) return FAILED;
+  if (error.status === 429) return TOO_MANY;
+  if (error.status === 409) return UNAVAILABLE;
+  return FAILED;
+}
 
 interface Props {
   documentTitle: string;

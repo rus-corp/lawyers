@@ -15,7 +15,9 @@ from rest_framework.test import APIClient
 from apps.meta.models import MetaTags, Redirect
 from .forms import DocumentForm
 from .models import Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, PopularDocument, Tag
+from .files import docx_problem
 from .previews import PreviewError, encode_webp, make_preview, render_first_page
+from .sample_files import damaged_docx_bytes, docx_bytes
 from .tasks import make_document_preview
 
 
@@ -326,7 +328,7 @@ class PreviewTests(TestCase):
     self.addCleanup(media.disable)
     self.leaf = Category.objects.create(title='Лист', slug='leaf')
     self.document = Documents.objects.create(
-      title='Документ', slug='doc', category=self.leaf, file=SimpleUploadedFile('doc.docx', b'docx'))
+      title='Документ', slug='doc', category=self.leaf, file=SimpleUploadedFile('doc.docx', docx_bytes()))
 
   def page(self):
     # A sheet of text: noise compresses badly, like real lines of type.
@@ -400,7 +402,7 @@ class PreviewTests(TestCase):
     self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
     data = {
       'title': 'Документ', 'slug': 'doc', 'category': self.leaf.pk, 'price': 0, 'description': '', 'pages': '',
-      'file': SimpleUploadedFile('new.docx', b'new docx'),
+      'file': SimpleUploadedFile('new.docx', docx_bytes('Новая версия')),
       'content-TOTAL_FORMS': 0, 'content-INITIAL_FORMS': 0, 'content-MIN_NUM_FORMS': 0, 'content-MAX_NUM_FORMS': 1,
       'faq-TOTAL_FORMS': 0, 'faq-INITIAL_FORMS': 0, 'faq-MIN_NUM_FORMS': 0, 'faq-MAX_NUM_FORMS': 1000,
     }
@@ -496,3 +498,54 @@ class RedirectTests(TestCase):
     self.assertEqual((redirect.old_path, redirect.new_path), ('/categories/old', '/categories/new'))
     with self.assertRaises(ValidationError):
       Redirect(old_path='/a', new_path='/a/').full_clean()
+
+
+class DamagedFileTests(TestCase):
+  def setUp(self):
+    self.media = tempfile.TemporaryDirectory()
+    self.addCleanup(self.media.cleanup)
+    media = override_settings(MEDIA_ROOT=self.media.name)
+    media.enable()
+    self.addCleanup(media.disable)
+    self.leaf = Category.objects.create(title='Лист', slug='leaf')
+    self.document = Documents.objects.create(
+      title='Документ', slug='doc', category=self.leaf, file=SimpleUploadedFile('doc.docx', docx_bytes()))
+    self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
+
+  def test_check_tells_good_files_from_damaged(self):
+    self.assertIsNone(docx_problem(BytesIO(docx_bytes()), 'a.docx'))
+    self.assertIn('повреждён', docx_problem(BytesIO(damaged_docx_bytes()), 'a.docx'))
+    self.assertEqual(docx_problem(BytesIO(b'<html></html>'), 'a.docx'), 'это не файл Word (.docx)')
+    self.assertIsNone(docx_problem(BytesIO(b'%PDF-1.4'), 'a.pdf'))
+
+  def post_document(self, content):
+    data = {
+      'title': 'Документ', 'slug': 'doc', 'category': self.leaf.pk, 'price': 0, 'description': '', 'pages': '',
+      'file': SimpleUploadedFile('upload.docx', content),
+      'content-TOTAL_FORMS': 0, 'content-INITIAL_FORMS': 0, 'content-MIN_NUM_FORMS': 0, 'content-MAX_NUM_FORMS': 1,
+      'faq-TOTAL_FORMS': 0, 'faq-INITIAL_FORMS': 0, 'faq-MIN_NUM_FORMS': 0, 'faq-MAX_NUM_FORMS': 1000,
+    }
+    with patch('apps.categories.tasks.make_document_preview.delay'), self.captureOnCommitCallbacks(execute=True):
+      return self.client.post(f'/admin/categories/documents/{self.document.pk}/change/', data)
+
+  def test_damaged_upload_is_refused(self):
+    stored = self.document.file.name
+    response = self.post_document(damaged_docx_bytes())
+    self.assertContains(response, 'Файл повреждён')
+    self.document.refresh_from_db()
+    self.assertEqual(self.document.file.name, stored)
+    self.assertEqual(self.post_document(docx_bytes('Исправленный')).status_code, 302)
+
+  def test_damaged_instruction_upload_is_refused(self):
+    response = self.client.post('/admin/categories/instructions/add/', {
+      'title': 'Как заполнить', 'category': self.leaf.pk, 'file': SimpleUploadedFile('howto.docx', damaged_docx_bytes())})
+    self.assertContains(response, 'Файл повреждён')
+    self.assertFalse(Instructions.objects.exists())
+
+  def test_document_page_shows_the_file_state(self):
+    url = f'/admin/categories/documents/{self.document.pk}/change/'
+    self.assertContains(self.client.get(url), 'Файл в порядке')
+    with open(self.document.file.path, 'wb') as f:
+      f.write(damaged_docx_bytes())
+    self.assertContains(self.client.get(url), 'Файл повреждён')
+

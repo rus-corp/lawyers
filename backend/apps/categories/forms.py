@@ -1,8 +1,23 @@
 from django import forms
+from django.core.files.uploadedfile import UploadedFile
+from .files import broken_file_message, docx_problem
 from .models import Category, Documents, Instructions
 
 
-class DocumentForm(forms.ModelForm):
+class CheckedFileMixin:
+    """A damaged Word file is refused on upload, so it never reaches a client's letter."""
+
+    def clean_file(self):
+        file = self.cleaned_data.get('file')
+        # Only a new upload is checked; a stored file is kept until it is replaced.
+        if isinstance(file, UploadedFile):
+            problem = docx_problem(file, file.name)
+            if problem:
+                raise forms.ValidationError(broken_file_message(problem))
+        return file
+
+
+class DocumentForm(CheckedFileMixin, forms.ModelForm):
     class Meta:
         model = Documents
         fields = ['title', 'slug', 'category', 'price', 'file', 'description', 'pages', 'tags']
@@ -43,7 +58,7 @@ class CategoryAdminForm(forms.ModelForm):
 
 
 
-class InstructionAdminForm(forms.ModelForm):
+class InstructionAdminForm(CheckedFileMixin, forms.ModelForm):
     category = forms.ModelChoiceField(queryset=Category.objects.all())
 
     def __init__(self, *args, **kwargs):

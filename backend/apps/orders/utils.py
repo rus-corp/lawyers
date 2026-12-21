@@ -15,6 +15,7 @@ from django.utils.html import escape
 import logging
 logger = logging.getLogger('django')
 
+from apps.categories.files import BROKEN_FILE, docx_problem
 from apps.categories.models import Documents, Instructions
 from .models import DocumentRequest
 
@@ -159,6 +160,18 @@ def instruction_files(document):
   ]
 
 
+def file_problem(stored_file):
+  """Why a stored Word file cannot be opened, or None; a missing file counts too."""
+  try:
+    return docx_problem(stored_file.path, stored_file.name)
+  except OSError as e:
+    return f'файла нет на сервере ({e})'
+
+
+def admin_document_url(document):
+  return f'{settings.SITE_URL}/admin/categories/documents/{document.pk}/change/'
+
+
 def save_request(entry, **fields):
   for name, value in fields.items():
     setattr(entry, name, value)
@@ -192,7 +205,23 @@ def send_document_to_email(self, document_id: str | None = None, client_email: s
     save_request(entry, status=DocumentRequest.FAILED, error='Документ не найден')
     notify_admin(f"Не найден документ «{entry.document_title}»! Отправьте на почту клиенту {client_email}")
     return
-  instructions = instruction_files(document)
+  problem = file_problem(document.file) if document.file else None
+  if problem and not problem.startswith('файла нет'):
+    # A damaged file is not sent: the client could not open it. A missing one is reported below.
+    logger.error(f'Документ {document.pk} клиенту {client_email} не отправлен: файл повреждён ({problem})')
+    save_request(entry, status=DocumentRequest.FAILED, error=f'{BROKEN_FILE}: {problem}')
+    notify_admin(
+      f'Не отправил клиенту {client_email} документ «{document.title}»: файл повреждён ({problem}).\n'
+      f'Загрузите исправный файл: {admin_document_url(document)}\n'
+      'Потом отправьте письмо ещё раз из журнала отправок.')
+    return
+  instructions = []
+  for instruction in instruction_files(document):
+    instruction_problem = file_problem(instruction.file)
+    if instruction_problem:
+      logger.error(f'Инструкция {instruction.pk} не приложена к письму клиенту {client_email}: {instruction_problem}')
+    else:
+      instructions.append(instruction)
   email = build_letter(document, client_email, entry.paid, with_instructions=bool(instructions))
   for instruction in instructions:
     try:
@@ -248,14 +277,22 @@ def report_stuck_requests():
     f'(docker compose ps, docker logs celery_worker).\n\n{lines}')
 
 
-def report_stuck_requests_in_background():
+def in_background(task, *args):
   """Runs beside the request, so the visitor does not wait for the mail server."""
   def run():
     try:
-      report_stuck_requests()
+      task(*args)
     except Exception:
-      logger.exception('Не удалось проверить очередь писем')
+      logger.exception(f'Фоновая задача {task.__name__} не выполнена')
     finally:
       # The thread has a database connection of its own.
       db_connection.close()
   threading.Thread(target=run, daemon=True).start()
+
+
+def report_stuck_requests_in_background():
+  in_background(report_stuck_requests)
+
+
+def notify_admin_in_background(text: str):
+  in_background(notify_admin, text)

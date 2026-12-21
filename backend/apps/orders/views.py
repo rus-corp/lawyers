@@ -13,7 +13,9 @@ logger = logging.getLogger('django')
 from apps.categories.models import Documents
 from .models import DocumentRequest, Order
 from .serializers import OrderSerializer, PaymentStatusSerializer, DocumentEmailSerializer
-from .utils import report_stuck_requests_in_background, send_document_to_email
+from apps.categories.files import BROKEN_FILE
+from .utils import (admin_document_url, file_problem, notify_admin_in_background, report_stuck_requests_in_background,
+                    send_document_to_email)
 
 
 # One address gets the first letter and two repeats within ten minutes; one visitor gets
@@ -21,6 +23,29 @@ from .utils import report_stuck_requests_in_background, send_document_to_email
 EMAIL_LIMIT = (3, timedelta(minutes=10))
 IP_LIMIT = (20, timedelta(hours=1))
 TOO_MANY = 'Слишком много запросов. Попробуйте через 10 минут или напишите нам на info@pravo-dok.ru.'
+
+
+UNAVAILABLE = 'Документ временно недоступен. Напишите нам на info@pravo-dok.ru — пришлём его вручную.'
+
+
+def refuse_broken_document(document, email, ip):
+  """Answer for a document whose file cannot be opened: no letter, an entry in the journal, a note to the admin."""
+  problem = file_problem(document.file)
+  if not problem:
+    return None
+  # One note a day per document is enough; every refused visitor stays in the journal with their address.
+  reported = DocumentRequest.objects.filter(
+    document=document, status=DocumentRequest.FAILED, error__startswith=BROKEN_FILE,
+    created_at__gte=timezone.now() - timedelta(days=1)).exists()
+  DocumentRequest.objects.create(
+    email=email, document=document, document_title=document.title, ip=ip,
+    status=DocumentRequest.FAILED, error=f'{BROKEN_FILE}: {problem}')
+  if not reported:
+    notify_admin_in_background(
+      f'Посетитель {email} не получил документ «{document.title}»: файл повреждён ({problem}).\n'
+      f'Загрузите исправный файл: {admin_document_url(document)}\n'
+      'Потом отправьте письмо ещё раз из журнала отправок: там записаны все, кто не получил этот документ.')
+  return Response({'message': UNAVAILABLE}, status=status.HTTP_409_CONFLICT)
 
 
 def client_ip(request):
@@ -56,6 +81,9 @@ class CreateNewOrderView(generics.CreateAPIView):
       report_stuck_requests_in_background()
       if over_limit(email, ip):
         return Response({'message': TOO_MANY}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+      refusal = refuse_broken_document(document, email, ip)
+      if refusal:
+        return refusal
       entry = DocumentRequest.objects.create(email=email, document=document, document_title=document.title, ip=ip)
       try:
         send_document_to_email.delay(request_id=entry.pk)
@@ -71,6 +99,13 @@ class CreateNewOrderView(generics.CreateAPIView):
     serializer = self.get_serializer(data=request.data)
     if not serializer.is_valid():
       return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    # Before the payment is created: a client must not pay for a file that cannot be opened.
+    description = str(serializer.validated_data.get('description') or '')
+    document = Documents.objects.filter(pk=description).first() if description.isdigit() else None
+    if document:
+      refusal = refuse_broken_document(document, serializer.validated_data.get('user_email') or '', client_ip(request))
+      if refusal:
+        return refusal
     order = serializer.save()
     return Response({
         'order_id': order[0].order_id,

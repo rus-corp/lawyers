@@ -4,6 +4,7 @@ from django.contrib import admin, messages
 from django.db import transaction
 from django.utils.html import format_html
 from mptt.admin import MPTTModelAdmin
+from .files import broken_file_message, docx_problem
 from .forms import DocumentForm, CategoryAdminForm, InstructionAdminForm
 
 from .models import POPULAR_LIMIT, Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, PopularDocument, Tag
@@ -123,12 +124,24 @@ class DocumentAdmin(admin.ModelAdmin):
     autocomplete_fields = ('tags',)
     form = DocumentForm
     inlines = (DocumentContentInline, DocumentFAQInline)
-    readonly_fields = ('preview',)
+    readonly_fields = ('file_state', 'preview')
     actions = ('remake_preview',)
 
     @admin.display(description='Превью', boolean=True)
     def has_preview(self, document):
         return bool(document.preview_image)
+
+    @admin.display(description='Проверка файла')
+    def file_state(self, document):
+        if not document.file:
+            return '—'
+        try:
+            problem = docx_problem(document.file.path, document.file.name)
+        except OSError:
+            return format_html('<b style="color:#C62828">{}</b>', 'Файла нет на сервере — загрузите его заново.')
+        if problem:
+            return format_html('<b style="color:#C62828">{}</b>', broken_file_message(problem))
+        return 'Файл в порядке'
 
     @admin.display(description='Превью первой страницы')
     def preview(self, document):

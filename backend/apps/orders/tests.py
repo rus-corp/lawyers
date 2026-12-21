@@ -9,7 +9,9 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from django.core.files.base import ContentFile
 from apps.categories.models import Category, Documents, Instructions
+from apps.categories.sample_files import damaged_docx_bytes, docx_bytes
 from .models import DocumentRequest
 from .utils import RETRY_DELAYS, report_stuck_requests, send_document_to_email
 
@@ -30,7 +32,7 @@ class DocumentDeliveryTests(TestCase):
     self.category = Category.objects.create(title='Category', slug='category')
     self.document = Documents.objects.create(
       title='Document', slug='document', price=500, category=self.category,
-      file=SimpleUploadedFile('document.docx', b'document'))
+      file=SimpleUploadedFile('document.docx', docx_bytes()))
     self.data = {'description': str(self.document.pk), 'user_email': 'client@example.com'}
 
   @patch('apps.orders.serializers.create_payment')
@@ -192,3 +194,40 @@ class DocumentDeliveryTests(TestCase):
     send.assert_called_once_with(request_id=repeat.pk)
     self.assertEqual(self.client.get('/admin/orders/documentrequest/').status_code, 200)
     self.assertEqual(self.client.get(f'/admin/orders/documentrequest/{entry.pk}/change/').status_code, 200)
+
+  def damage_document(self):
+    self.document.file.save('document.docx', ContentFile(damaged_docx_bytes()))
+
+  @patch('apps.orders.views.notify_admin_in_background')
+  @patch('apps.orders.views.send_document_to_email.delay')
+  def test_damaged_document_is_refused_and_reported_once(self, send, notify):
+    self.damage_document()
+    for email in ('first@example.com', 'second@example.com'):
+      response = self.client.post('/api/orders/', {**self.data, 'user_email': email})
+      self.assertEqual(response.status_code, 409)
+      self.assertIn('временно недоступен', response.data['message'])
+    send.assert_not_called()
+    notify.assert_called_once()
+    self.assertIn('/admin/categories/documents/', notify.call_args.args[0])
+    entries = DocumentRequest.objects.order_by('pk')
+    self.assertEqual([entry.email for entry in entries], ['first@example.com', 'second@example.com'])
+    self.assertTrue(all(entry.status == DocumentRequest.FAILED and entry.error.startswith('Файл повреждён') for entry in entries))
+
+  def test_task_does_not_send_a_damaged_file(self):
+    self.damage_document()
+    entry = DocumentRequest.objects.create(email='client@example.com', document=self.document, document_title='Document')
+    with self.assertLogs('django', level='ERROR'):
+      send_document_to_email(request_id=entry.pk)
+    entry.refresh_from_db()
+    self.assertEqual(entry.status, DocumentRequest.FAILED)
+    self.assertEqual([message.to for message in mail.outbox], [['info@pravo-dok.ru']])
+
+  def test_damaged_instruction_is_left_out(self):
+    Instructions.objects.create(title='Instructions', category=self.category,
+      file=SimpleUploadedFile('instructions.docx', damaged_docx_bytes()))
+    with self.assertLogs('django', level='ERROR'):
+      send_document_to_email(str(self.document.pk), 'client@example.com', paid=False)
+    letter = mail.outbox[0]
+    self.assertEqual(len(letter.attachments), 1)
+    self.assertNotIn('инструкция по заполнению', letter.body)
+
