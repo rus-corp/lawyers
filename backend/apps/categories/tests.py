@@ -358,9 +358,10 @@ class PreviewTests(TestCase):
   def test_unreadable_file_is_named_in_the_error(self, run):
     # LibreOffice exits with 0 and writes no PDF when it cannot read the file.
     run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='Error: source file could not be loaded')
-    with self.assertRaisesMessage(PreviewError, 'LibreOffice не смог открыть файл doc.docx'):
+    with self.assertRaisesMessage(PreviewError, 'LibreOffice не сделал PDF из файла doc.docx'):
       render_first_page(self.document.file.path)
-    self.assertEqual(run.call_count, 1)
+    # One more try before giving up; pdftoppm is not started without a PDF.
+    self.assertEqual(run.call_count, 2)
 
   def test_documents_without_preview_can_be_listed(self):
     self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))

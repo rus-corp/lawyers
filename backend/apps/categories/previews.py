@@ -14,6 +14,7 @@ MAX_BYTES = 100 * 1024
 WIDTHS = (800, 680, 560)
 QUALITIES = (80, 70, 60, 50)
 CONVERT_TIMEOUT = 150
+CONVERT_ATTEMPTS = 2
 
 
 class PreviewError(Exception):
@@ -26,17 +27,22 @@ def render_first_page(path: str) -> Image.Image:
     # A copy with a plain name: LibreOffice names its output after the input.
     source = work / f'document{Path(path).suffix.lower() or ".docx"}'
     shutil.copyfile(path, source)
-    converted = subprocess.run(
-      # A profile of its own per run, so parallel conversions do not lock each other out.
-      ['soffice', f'-env:UserInstallation=file://{work}/profile', '--headless', '--norestore',
-       '--convert-to', 'pdf', '--outdir', str(work), str(source)],
-      capture_output=True, text=True, timeout=CONVERT_TIMEOUT)
     pdf = work / 'document.pdf'
-    # LibreOffice reports success even when it could not read the file; it just writes no PDF.
-    if not pdf.exists() or pdf.stat().st_size == 0:
+    # LibreOffice reports success even when it wrote no PDF. On the server this happened to valid files
+    # that converted fine a moment later, so a missing PDF gets one more try with a fresh profile.
+    for attempt in range(CONVERT_ATTEMPTS):
+      converted = subprocess.run(
+        # A profile of its own per run, so parallel conversions do not lock each other out.
+        ['soffice', f'-env:UserInstallation=file://{work}/profile{attempt}', '--headless', '--norestore',
+         '--convert-to', 'pdf', '--outdir', str(work), str(source)],
+        capture_output=True, text=True, timeout=CONVERT_TIMEOUT)
+      if pdf.exists() and pdf.stat().st_size > 0:
+        break
+    else:
       details = (converted.stderr or converted.stdout).strip()[-300:]
       raise PreviewError(
-        f'LibreOffice не смог открыть файл {Path(path).name}: вероятно, он повреждён или это не документ Word'
+        f'LibreOffice не сделал PDF из файла {Path(path).name}. Если файл открывается в Word, '
+        'пересоздайте превью позже действием в списке документов'
         + (f' ({details})' if details else ''))
     drawn = subprocess.run(
       ['pdftoppm', '-f', '1', '-l', '1', '-r', '150', '-png', '-singlefile', str(pdf), str(work / 'page')],
