@@ -67,9 +67,26 @@ def encode_webp(image: Image.Image) -> tuple[bytes, int, int]:
 
 def make_preview(document) -> None:
   data, width, height = encode_webp(render_first_page(document.file.path))
+  storage = document.preview_image.storage
   old_name = document.preview_image.name
-  name = document.preview_image.storage.save(f'previews/{document.slug or document.pk}.webp', ContentFile(data))
-  # A plain update: a new picture is not a change of the page for the sitemap.
-  type(document).objects.filter(pk=document.pk).update(preview_image=name, preview_width=width, preview_height=height)
+  # Named by the document's id: slugs run past 90 characters, and the name has to fit the column.
+  name = storage.save(f'previews/{document.pk}.webp', ContentFile(data),
+                      max_length=document.preview_image.field.max_length)
+  try:
+    # A plain update: a new picture is not a change of the page for the sitemap.
+    type(document).objects.filter(pk=document.pk).update(preview_image=name, preview_width=width, preview_height=height)
+  except Exception:
+    # The picture is not recorded, so it would only take up space.
+    storage.delete(name)
+    raise
   if old_name and old_name != name:
-    document.preview_image.storage.delete(old_name)
+    storage.delete(old_name)
+
+
+def unused_previews(documents) -> list[str]:
+  """Pictures in the previews folder that no document points to: left by failed or replaced runs."""
+  storage = documents.model._meta.get_field('preview_image').storage
+  if not storage.exists('previews'):
+    return []
+  used = set(documents.exclude(preview_image='').values_list('preview_image', flat=True))
+  return [f'previews/{name}' for name in storage.listdir('previews')[1] if f'previews/{name}' not in used]

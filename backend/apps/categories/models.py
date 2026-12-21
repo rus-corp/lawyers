@@ -72,7 +72,7 @@ class Documents(models.Model):
   updated_at = models.DateTimeField(auto_now=True, verbose_name='Изменено')
   # The first page of the file as a picture; made by a background task after each upload.
   preview_image = models.ImageField(
-    'Превью первой страницы', upload_to='previews/', blank=True, editable=False,
+    'Превью первой страницы', upload_to='previews/', max_length=255, blank=True, editable=False,
     width_field='preview_width', height_field='preview_height')
   preview_width = models.PositiveIntegerField(null=True, blank=True, editable=False)
   preview_height = models.PositiveIntegerField(null=True, blank=True, editable=False)

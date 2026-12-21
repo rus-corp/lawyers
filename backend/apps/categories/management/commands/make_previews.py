@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand
 
 from apps.categories.models import Documents
-from apps.categories.previews import make_preview
+from apps.categories.previews import make_preview, unused_previews
 
 
 class Command(BaseCommand):
@@ -9,8 +9,18 @@ class Command(BaseCommand):
 
   def add_arguments(self, parser):
     parser.add_argument('--all', action='store_true', help='Пересоздать картинки всем документам')
+    parser.add_argument('--clean', action='store_true',
+                        help='Только удалить из папки previews картинки, на которые не ссылается ни один документ. '
+                             'Запускать, когда документы никто не загружает.')
 
   def handle(self, *args, **options):
+    if options['clean']:
+      unused = unused_previews(Documents.objects.all())
+      storage = Documents._meta.get_field('preview_image').storage
+      for name in unused:
+        storage.delete(name)
+      self.stdout.write(self.style.SUCCESS(f'Удалено лишних картинок: {len(unused)}'))
+      return
     documents = Documents.objects.exclude(file='').order_by('pk')
     if not options['all']:
       documents = documents.filter(preview_image='')

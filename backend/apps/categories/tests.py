@@ -2,10 +2,11 @@ import os
 import subprocess
 import tempfile
 from datetime import date
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -347,7 +348,7 @@ class PreviewTests(TestCase):
       first = Documents.objects.get(pk=self.document.pk)
       make_preview(first)
     document = Documents.objects.get(pk=self.document.pk)
-    self.assertTrue(document.preview_image.name.startswith('previews/doc'))
+    self.assertTrue(document.preview_image.name.startswith(f'previews/{document.pk}'))
     with Image.open(document.preview_image.path) as picture:
       self.assertEqual(picture.size, (document.preview_width, document.preview_height))
     self.assertEqual(document.updated_at, changed)
@@ -367,6 +368,26 @@ class PreviewTests(TestCase):
     self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
     page = self.client.get('/admin/categories/documents/?preview=no')
     self.assertContains(page, 'Документ')
+
+  def test_long_slug_fits_and_leftovers_are_cleaned(self):
+    Documents.objects.filter(pk=self.document.pk).update(slug='s' * 200)
+    document = Documents.objects.get(pk=self.document.pk)
+    with patch('apps.categories.previews.render_first_page', return_value=self.page()):
+      make_preview(document)
+    document.refresh_from_db()
+    self.assertEqual(document.preview_image.name, f'previews/{document.pk}.webp')
+    stray = os.path.join(self.media.name, 'previews', 'left-by-a-failed-run.webp')
+    with open(stray, 'wb') as f:
+      f.write(b'webp')
+    call_command('make_previews', clean=True, stdout=StringIO())
+    self.assertEqual(os.listdir(os.path.join(self.media.name, 'previews')), [f'{document.pk}.webp'])
+
+  def test_picture_is_removed_when_it_cannot_be_recorded(self):
+    with patch('apps.categories.previews.render_first_page', return_value=self.page()), \
+         patch('django.db.models.query.QuerySet.update', side_effect=RuntimeError('value too long')):
+      with self.assertRaises(RuntimeError):
+        make_preview(self.document)
+    self.assertEqual(os.listdir(os.path.join(self.media.name, 'previews')), [])
 
   def test_failed_conversion_is_logged(self):
     with patch('apps.categories.tasks.make_preview', side_effect=RuntimeError('soffice not found')):
