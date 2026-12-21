@@ -1,15 +1,44 @@
-from django.shortcuts import render
+import ipaddress
+from datetime import timedelta
+
 from django.conf import settings
+from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework import generics, status
 from rest_framework.response import Response
 
 import logging
-logger = logging.getLogger(__name__)
+logger = logging.getLogger('django')
 
-from .models import Order
+from apps.categories.models import Documents
+from .models import DocumentRequest, Order
 from .serializers import OrderSerializer, PaymentStatusSerializer, DocumentEmailSerializer
-from .utils import send_document_to_email
+from .utils import report_stuck_requests_in_background, send_document_to_email
+
+
+# One address gets the first letter and two repeats within ten minutes; one visitor gets
+# a handful of documents an hour. Anything beyond that is someone using the form to send mail.
+EMAIL_LIMIT = (3, timedelta(minutes=10))
+IP_LIMIT = (20, timedelta(hours=1))
+TOO_MANY = 'Слишком много запросов. Попробуйте через 10 минут или напишите нам на info@pravo-dok.ru.'
+
+
+def client_ip(request):
+  # nginx puts the visitor's address here; the API port itself is not reachable from outside.
+  value = request.META.get('HTTP_X_REAL_IP') or request.META.get('REMOTE_ADDR')
+  try:
+    return str(ipaddress.ip_address(value))
+  except ValueError:
+    return None
+
+
+def over_limit(email, ip):
+  now = timezone.now()
+  count, period = EMAIL_LIMIT
+  if DocumentRequest.objects.filter(email=email, created_at__gte=now - period).count() >= count:
+    return True
+  count, period = IP_LIMIT
+  return bool(ip) and DocumentRequest.objects.filter(ip=ip, created_at__gte=now - period).count() >= count
 
 
 
@@ -21,17 +50,23 @@ class CreateNewOrderView(generics.CreateAPIView):
     if not settings.PAYMENTS_ENABLED:
       serializer = DocumentEmailSerializer(data=request.data)
       serializer.is_valid(raise_exception=True)
+      document = serializer.validated_data['description']
+      email = serializer.validated_data['user_email'].strip().lower()
+      ip = client_ip(request)
+      report_stuck_requests_in_background()
+      if over_limit(email, ip):
+        return Response({'message': TOO_MANY}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+      entry = DocumentRequest.objects.create(email=email, document=document, document_title=document.title, ip=ip)
       try:
-        send_document_to_email.delay(
-          document_id=str(serializer.validated_data['description'].pk),
-          client_email=serializer.validated_data['user_email'],
-          paid=False,
-        )
-      except Exception:
+        send_document_to_email.delay(request_id=entry.pk)
+      except Exception as e:
         logger.exception('Не удалось поставить отправку документа в очередь')
+        entry.status = DocumentRequest.FAILED
+        entry.error = f'Очередь недоступна: {e}'
+        entry.save(update_fields=['status', 'error'])
         return Response({'message': 'Не удалось отправить запрос. Попробуйте ещё раз.'},
                         status=status.HTTP_503_SERVICE_UNAVAILABLE)
-      return Response({'message': 'Документ будет отправлен на указанную почту в течение нескольких минут.'},
+      return Response({'message': f'Письмо с документом отправлено на {email}. Обычно оно приходит в течение минуты.'},
                       status=status.HTTP_202_ACCEPTED)
     serializer = self.get_serializer(data=request.data)
     if not serializer.is_valid():
@@ -59,10 +94,11 @@ class PaymentStatusView(generics.CreateAPIView):
         try:
           order = Order.objects.get(order_id=payment_id)
           order.is_paid = True
-          send_document_to_email.delay(
-          document_id=order.description,
-          client_email=order.user_email
-        )
+          document = Documents.objects.filter(pk=order.description).first() if str(order.description).isdigit() else None
+          entry = DocumentRequest.objects.create(
+            email=order.user_email, document=document, paid=True,
+            document_title=document.title if document else f'Документ с id {order.description}')
+          send_document_to_email.delay(request_id=entry.pk)
           order.is_completed = True
           order.save()
           logger.info(f'Документы отправлены, заказ {payment_id} исполнен')
@@ -71,11 +107,7 @@ class PaymentStatusView(generics.CreateAPIView):
             status=status.HTTP_200_OK
           )
         except Exception as e:
-          logger.error(
-            'При обработке ответа от юкассы данных платежа произошла ошибка',
-            str(e),
-            exc_info=True
-          )
+          logger.error(f'При обработке ответа от юкассы данных платежа произошла ошибка: {e}', exc_info=True)
           return Response(
               {'error': 'Order processing failed'},
               status=status.HTTP_403_FORBIDDEN

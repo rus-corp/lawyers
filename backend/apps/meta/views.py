@@ -3,7 +3,7 @@ from rest_framework import viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import MetaTags, SiteSettings
+from .models import MetaTags, Redirect, SiteSettings
 from .serializers import MetaTagsSerializer, SiteSettingsSerializer
 
 
@@ -20,3 +20,11 @@ class SiteSettingsView(APIView):
 
   def get(self, request):
     return Response(SiteSettingsSerializer(SiteSettings.load()).data)
+
+
+class RedirectsView(APIView):
+  """Every redirect at once: the site keeps the list in memory and checks each address against it."""
+
+  def get(self, request):
+    return Response(list(Redirect.objects.values('old_path', 'new_path')))
+

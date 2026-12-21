@@ -14,6 +14,19 @@ class Category(MPTTModel):
   def get_url(self):
     return '/categories/' + '/'.join(self.get_ancestors(include_self=True).values_list('slug', flat=True))
 
+  def save(self, *args, **kwargs):
+    # A new slug or parent moves this page and every page below it; the old addresses get redirects.
+    moved = {}
+    if self.pk:
+      stored = Category.objects.filter(pk=self.pk).first()
+      if stored and (stored.slug != self.slug or stored.parent_id != self.parent_id):
+        moved = {node.pk: node.get_url() for node in stored.get_descendants(include_self=True)}
+    super().save(*args, **kwargs)
+    if moved:
+      from apps.meta.models import Redirect
+      for node in Category.objects.filter(pk__in=moved):
+        Redirect.record(moved[node.pk], node.get_url())
+
   def get_breadcrumbs(self):
     ancestors = list(self.get_ancestors(include_self=True))
     return [
@@ -57,6 +70,12 @@ class Documents(models.Model):
   pages = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name='Число страниц')
   tags = models.ManyToManyField(Tag, blank=True, related_name='documents', verbose_name='Теги')
   updated_at = models.DateTimeField(auto_now=True, verbose_name='Изменено')
+  # The first page of the file as a picture; made by a background task after each upload.
+  preview_image = models.ImageField(
+    'Превью первой страницы', upload_to='previews/', blank=True, editable=False,
+    width_field='preview_width', height_field='preview_height')
+  preview_width = models.PositiveIntegerField(null=True, blank=True, editable=False)
+  preview_height = models.PositiveIntegerField(null=True, blank=True, editable=False)
   
   category = models.ForeignKey(
     Category,
@@ -187,3 +206,21 @@ class DocumentFAQ(models.Model):
     result = super().delete(*args, **kwargs)
     touch_document(self.document_id)
     return result
+
+
+POPULAR_LIMIT = 12
+
+
+class PopularDocument(models.Model):
+  """A document of the «Популярные документы» block on the home page."""
+
+  document = models.OneToOneField(Documents, on_delete=models.CASCADE, related_name='popular', verbose_name='Документ')
+  order = models.PositiveSmallIntegerField('Порядок', default=0, help_text='Меньше — выше в списке')
+
+  class Meta:
+    verbose_name = 'Популярный документ'
+    verbose_name_plural = 'Популярные документы на главной'
+    ordering = ['order', 'id']
+
+  def __str__(self):
+    return str(self.document)

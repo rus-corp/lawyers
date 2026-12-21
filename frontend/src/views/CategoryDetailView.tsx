@@ -77,7 +77,7 @@ export default function CategoryDetailView({ title, number, accent, description,
           <div className="flex items-center gap-3 mb-4">
             <div className="w-3 h-[1px]" style={{ background: accent }} />
             <span className="font-display text-[10px] tracking-[0.28em] uppercase text-[#8C8880]">
-              {number} · Категория
+              {number} · Категория · {withCount(total, DOCUMENTS)}
             </span>
           </div>
           <h1

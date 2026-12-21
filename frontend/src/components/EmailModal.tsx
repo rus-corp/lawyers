@@ -4,14 +4,22 @@ import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+import { ApiError } from '@/lib/api';
 import { EMAIL_PATTERN, PAGES, withCount } from '@/lib/text';
+
+// The server takes three letters per address in ten minutes.
+const RESEND_AFTER = 60;
+const TOO_MANY = 'Слишком много запросов на этот адрес. Попробуйте через 10 минут.';
+const FAILED = 'Не удалось отправить запрос. Проверьте почту и попробуйте ещё раз.';
+
+const errorText = (error: unknown) => (error instanceof ApiError && error.status === 429 ? TOO_MANY : FAILED);
 
 interface Props {
   documentTitle: string;
   pages?: number | null;
   paymentsEnabled: boolean;
   onClose: () => void;
-  // Resolves with a confirmation message when the document was sent right away.
+  // Resolves with a value when the document was sent right away (and not handed to payment).
   onSubmit: (email: string) => Promise<string | void>;
 }
 
@@ -20,7 +28,17 @@ export default function EmailModal({ documentTitle, pages, paymentsEnabled, onCl
   const [emailConfirm, setEmailConfirm] = useState('');
   const [emailError, setEmailError] = useState('');
   const [pending, setPending] = useState(false);
-  const [sentMessage, setSentMessage] = useState('');
+  // The address the letter went to; the form is replaced by the confirmation while it is set.
+  const [sentTo, setSentTo] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [resendNote, setResendNote] = useState('');
+  const sent = Boolean(sentTo);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => setCooldown(value => value - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -52,13 +70,39 @@ export default function EmailModal({ documentTitle, pages, paymentsEnabled, onCl
     setPending(true);
     setEmailError('');
     try {
-      const message = await onSubmit(value);
-      if (message) setSentMessage(message);
-    } catch {
-      setEmailError('Не удалось отправить запрос. Проверьте почту и попробуйте ещё раз.');
+      if (await onSubmit(value)) {
+        setSentTo(value);
+        setResendNote('');
+        setCooldown(RESEND_AFTER);
+      }
+    } catch (error) {
+      setEmailError(errorText(error));
     } finally {
       setPending(false);
     }
+  };
+
+  const resend = async () => {
+    if (pending || cooldown > 0) return;
+    setPending(true);
+    setResendNote('');
+    try {
+      await onSubmit(sentTo);
+      setResendNote('Отправили письмо ещё раз.');
+      setCooldown(RESEND_AFTER);
+    } catch (error) {
+      setResendNote(errorText(error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  // Back to the form with the address filled in; the second field is typed again on purpose.
+  const changeAddress = () => {
+    setEmail(sentTo);
+    setEmailConfirm('');
+    setEmailError('');
+    setSentTo('');
   };
 
   return createPortal(
@@ -84,15 +128,15 @@ export default function EmailModal({ documentTitle, pages, paymentsEnabled, onCl
         transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
         className="relative max-h-[94dvh] w-full max-w-[560px] overflow-y-auto bg-white shadow-[0_32px_100px_rgba(28,25,21,0.24)]"
       >
-        <div className={`h-1 ${sentMessage ? 'bg-[#168A4A]' : 'bg-[#C62828]'}`} />
+        <div className={`h-1 ${sent ? 'bg-[#168A4A]' : 'bg-[#C62828]'}`} />
         <div className="p-6 sm:p-8 md:p-12">
           <div className="flex items-start justify-between gap-8 mb-10">
             <div>
-              <div className={`font-display text-[10px] tracking-[0.24em] uppercase mb-3 ${sentMessage ? 'text-[#168A4A]' : 'text-[#C62828]'}`}>
-                {sentMessage ? 'Письмо отправлено' : paymentsEnabled ? 'Шаг 01 / 02' : 'Доставка документа'}
+              <div className={`font-display text-[10px] tracking-[0.24em] uppercase mb-3 ${sent ? 'text-[#168A4A]' : 'text-[#C62828]'}`}>
+                {sent ? 'Письмо отправлено' : paymentsEnabled ? 'Шаг 01 / 02' : 'Доставка документа'}
               </div>
               <h2 id="email-title" className="font-display text-[32px] md:text-[42px] font-black leading-[0.98] text-[#1C1915]">
-                {sentMessage ? 'Проверьте почтовый ящик' : 'Куда отправить документ?'}
+                {sent ? 'Проверьте почтовый ящик' : 'Куда отправить документ?'}
               </h2>
             </div>
             <button
@@ -106,13 +150,33 @@ export default function EmailModal({ documentTitle, pages, paymentsEnabled, onCl
             </button>
           </div>
 
-          {sentMessage ? (
-            <div role="status">
-              <p className="mb-3 text-[15px] leading-7 text-[#6A6662]">{sentMessage}</p>
-              <p className="mb-7 text-[15px] leading-7 text-[#6A6662]">
-                Письмо придёт на <span className="font-semibold text-[#1C1915]">{email.trim()}</span>. Ссылки для скачивания
-                не будет — документ приложен к письму. Если письма нет, проверьте папку «Спам».
+          {sent ? (
+            <div>
+              <p role="status" className="mb-7 text-[15px] leading-7 text-[#6A6662]">
+                Письмо с документом отправлено на <span className="font-semibold text-[#1C1915] break-all">{sentTo}</span>.
+                Обычно оно приходит в течение минуты. Если письма нет, проверьте папку «Спам».
               </p>
+              <div className="mb-3 grid gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  data-cursor="pointer"
+                  onClick={resend}
+                  disabled={pending || cooldown > 0}
+                  className="border border-[#1C1915] px-5 py-4 text-left font-display text-[11px] tracking-[0.14em] uppercase font-semibold text-[#1C1915] hover:border-[#1B4FD8] hover:text-[#1B4FD8] disabled:border-[#E8E4DE] disabled:text-[#8C8880] transition-colors"
+                >
+                  {pending ? 'Отправляем…' : cooldown > 0 ? `Отправить ещё раз · ${cooldown} с` : 'Отправить ещё раз'}
+                </button>
+                <button
+                  type="button"
+                  data-cursor="pointer"
+                  onClick={changeAddress}
+                  disabled={pending}
+                  className="border border-[#1C1915] px-5 py-4 text-left font-display text-[11px] tracking-[0.14em] uppercase font-semibold text-[#1C1915] hover:border-[#1B4FD8] hover:text-[#1B4FD8] disabled:opacity-60 transition-colors"
+                >
+                  Изменить адрес
+                </button>
+              </div>
+              <div role="alert" className="min-h-6 mb-4 text-[12px] text-[#6A6662]">{resendNote}</div>
               <button
                 type="button"
                 data-cursor="pointer"

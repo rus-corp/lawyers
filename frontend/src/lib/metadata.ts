@@ -1,9 +1,12 @@
 import type { Metadata } from 'next';
 import { getPageMeta } from './server-api';
 import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, SHARE_IMAGE, SITE_NAME, SITE_URL } from './site';
+import { truncate } from './text';
 import type { PageMeta } from './types';
 
 const TITLE_LIMIT = 70;
+// Longer descriptions are cut off in search results.
+export const DESCRIPTION_LIMIT = 160;
 
 // Adds the suffix and the site name while the result still fits a search snippet.
 export function seoTitle(title: string, suffix?: string): string {
@@ -19,7 +22,7 @@ function listNames(names: string[], max: number): string {
 
 // A sentence with a list of names in the middle. Names are dropped from the list until the
 // sentence fits; if not even one fits, the list is left out, so the ending is never cut off.
-export function withNames(before: string, names: string[], max: number, after: string, limit = 200): string {
+export function withNames(before: string, names: string[], max: number, after: string, limit = DESCRIPTION_LIMIT): string {
   for (let count = Math.min(max, names.length); count >= 1; count--) {
     const text = `${before}${listNames(names, count)}${after}`;
     if (text.length <= limit) return text;
@@ -47,7 +50,9 @@ export function buildMetadata(
   options: Options = {},
 ): Metadata {
   const title = meta?.title || fallback.title || DEFAULT_TITLE;
-  const description = meta?.description || fallback.description || DEFAULT_DESCRIPTION;
+  // A description written in the admin panel is used as is; a generated one is kept to the limit.
+  const description =
+    meta?.description || (fallback.description && truncate(fallback.description, DESCRIPTION_LIMIT)) || DEFAULT_DESCRIPTION;
   const url = SITE_URL + canonicalPath;
   const share = { title, description, url, siteName: SITE_NAME, locale: 'ru_RU', images: [SHARE_IMAGE] };
 

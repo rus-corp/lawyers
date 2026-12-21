@@ -11,6 +11,7 @@ import type {
   DocumentSidebar,
   NewsItem,
   PageMeta,
+  RelatedDocument,
   SearchItem,
   SiteSettings,
 } from './types';
@@ -167,6 +168,11 @@ export const getNewsItem = cache(async (slug: string): Promise<NewsItem> => {
   }
 });
 
+// The «Популярные документы» list from the admin panel; empty when none is chosen.
+export async function getPopularDocuments(): Promise<RelatedDocument[]> {
+  return (await optional<RelatedDocument[]>('categories/popular/')) ?? [];
+}
+
 export async function getPaymentsEnabled(): Promise<boolean> {
   const data = await optional<{ payments_enabled: boolean }>('orders/config/', CONFIG_TTL);
   return Boolean(data?.payments_enabled);
@@ -198,7 +204,7 @@ export const getCatalog = cache(async (): Promise<CatalogCategory[]> => {
         url: section.url,
         documents: documents
           .filter(document => document.section?.url === section.url)
-          .map(({ id, title, url, tags }) => ({ id, title, url, tags })),
+          .map(({ id, title, url, description, tags }) => ({ id, title, url, description, tags })),
       })),
     };
   });

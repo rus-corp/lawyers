@@ -5,8 +5,8 @@ from django.shortcuts import get_object_or_404
 from django.http import Http404
 from rest_framework.views import APIView
 
-from .models import Category, Documents
-from .serializers import CategorySerializer, DocumentsSerializer, DocumentListSerializer
+from .models import POPULAR_LIMIT, Category, Documents, PopularDocument
+from .serializers import CategorySerializer, DocumentsSerializer, DocumentListSerializer, RelatedDocumentSerializer
 from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank, TrigramSimilarity
 from django.db.models.functions import Greatest
 from django.db.models import Value, FloatField, Case, When
@@ -122,6 +122,38 @@ class DocumentsView(generics.RetrieveAPIView):
     category = self.kwargs['slug']
     return get_object_or_404(Documents, category__slug=category)
 
+RELATED_COUNT = 4
+
+
+def related_documents(document):
+  """Documents of the same group, then of the same section, picked without a manual list.
+
+  The neighbours that follow the document in the catalog come first, wrapping around, so every
+  document of a group is linked from some other page and the choice stays the same between visits.
+  """
+  group = document.category.parent if document.category else None
+  if group is None:
+    return []
+  siblings = list(Documents.objects
+    .filter(category__parent=group, category__level=2)
+    .exclude(pk=document.pk)
+    .select_related('category').order_by('category__lft'))
+  after = [item for item in siblings if item.category.lft > document.category.lft]
+  picked = (after + [item for item in siblings if item not in after])[:RELATED_COUNT]
+  urls = {item.pk: f'{group.get_url()}/{item.category.slug}' for item in picked}
+  if len(picked) < RELATED_COUNT and group.parent_id:
+    section = group.parent
+    others = (Documents.objects
+      .filter(category__tree_id=section.tree_id, category__lft__gt=section.lft, category__rght__lt=section.rght,
+              category__level=2)
+      .exclude(category__parent=group)
+      .select_related('category__parent').order_by('category__lft')[:RELATED_COUNT - len(picked)])
+    for item in others:
+      picked.append(item)
+      urls[item.pk] = f'{section.get_url()}/{item.category.parent.slug}/{item.category.slug}'
+  return RelatedDocumentSerializer(picked, many=True, context={'urls': urls}).data
+
+
 class CategoryPathView(APIView):
   def get(self, request, category_path):
     parts = category_path.split('/')
@@ -131,7 +163,11 @@ class CategoryPathView(APIView):
     data = CategorySerializer(category).data
     if len(parts) == 3:
       document = get_object_or_404(Documents, category=category)
-      return Response({'category': data, 'document': DocumentsSerializer(document).data})
+      return Response({
+        'category': data,
+        'document': DocumentsSerializer(document).data,
+        'related': related_documents(document),
+      })
     if len(parts) > 3:
       raise Http404
     return Response({'category': data, 'document': None})
@@ -180,3 +216,16 @@ class CategorySitemapView(APIView):
       if category.parent_id is not None:
         changed[category.parent_id] = max(changed[category.parent_id], changed[category.pk])
     return Response([{'url': urls[category.pk], 'lastmod': changed[category.pk].isoformat()} for category in listed])
+
+
+class PopularDocumentsView(APIView):
+  """The documents chosen in the admin panel for the home page, in their order."""
+
+  def get(self, request):
+    chosen = (PopularDocument.objects
+      .filter(document__category__level=2)
+      .select_related('document__category')[:POPULAR_LIMIT])
+    documents = [item.document for item in chosen]
+    urls = {document.pk: document.category.get_url() for document in documents}
+    return Response(RelatedDocumentSerializer(documents, many=True, context={'urls': urls}).data)
+

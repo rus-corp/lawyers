@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -97,3 +98,55 @@ class SiteSettings(models.Model):
   def load(cls):
     """The saved record, or the defaults while nothing has been saved yet."""
     return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+
+def normalize_path(value: str) -> str:
+  """A path from the site's root: a pasted full address loses its domain, the trailing slash goes."""
+  value = urlsplit(value.strip()).path or '/'
+  value = '/' + value.lstrip('/')
+  return value.rstrip('/') or '/'
+
+
+class Redirect(models.Model):
+  """A permanent (301) move of a page. Changing a category's address in the admin adds one by itself."""
+
+  old_path = models.CharField(
+    'Старый адрес', max_length=500, unique=True,
+    help_text='Путь от корня сайта, например /categories/semejnoe-pravo/brachnyj-dogovor/staryj-slug')
+  new_path = models.CharField('Новый адрес', max_length=500, help_text='Куда вести, например /categories/semejnoe-pravo')
+  auto = models.BooleanField('Создан автоматически', default=False, editable=False)
+  created_at = models.DateTimeField('Создан', auto_now_add=True)
+
+  class Meta:
+    verbose_name = 'Редирект'
+    verbose_name_plural = 'Редиректы (301)'
+    ordering = ['-created_at']
+
+  def __str__(self):
+    return f'{self.old_path} → {self.new_path}'
+
+  def clean(self):
+    self.old_path = normalize_path(self.old_path)
+    self.new_path = normalize_path(self.new_path)
+    if self.old_path == self.new_path:
+      raise ValidationError('Старый и новый адреса совпадают.')
+    if Redirect.objects.filter(old_path=self.new_path).exclude(pk=self.pk).exists():
+      raise ValidationError({'new_path': 'С этого адреса уже есть редирект: укажите конечный адрес.'})
+
+  def save(self, *args, **kwargs):
+    self.old_path = normalize_path(self.old_path)
+    self.new_path = normalize_path(self.new_path)
+    super().save(*args, **kwargs)
+    # Earlier moves lead straight to the new address, without a chain of redirects.
+    Redirect.objects.filter(new_path=self.old_path).exclude(pk=self.pk).update(new_path=self.new_path)
+
+  @classmethod
+  def record(cls, old_path: str, new_path: str):
+    """Called when a page moves. A page that comes back to an old address is no longer redirected from it."""
+    if old_path == new_path:
+      return
+    cls.objects.filter(old_path=new_path).delete()
+    redirect = cls.objects.filter(old_path=old_path).first() or cls(old_path=old_path)
+    redirect.new_path = new_path
+    redirect.auto = True
+    redirect.save()

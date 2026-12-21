@@ -1,8 +1,12 @@
-from django.contrib import admin
+import logging
+
+from django.contrib import admin, messages
+from django.db import transaction
+from django.utils.html import format_html
 from mptt.admin import MPTTModelAdmin
 from .forms import DocumentForm, CategoryAdminForm, InstructionAdminForm
 
-from .models import Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, Tag
+from .models import POPULAR_LIMIT, Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, PopularDocument, Tag
 
 admin.site.site_header = 'Управление проектом Правовые документы'
 admin.site.site_title = 'Правовые документы Admin'
@@ -80,9 +84,23 @@ class LawyerAdmin(admin.ModelAdmin):
     search_fields = ('name',)
 
 
+logger = logging.getLogger('django')
+
+
+def queue_preview(document_id):
+    # Imported here: the task module pulls in the converter, which the admin does not need otherwise.
+    from .tasks import make_document_preview
+    try:
+        make_document_preview.delay(document_id)
+        return True
+    except Exception as e:
+        logger.error(f'Превью документа {document_id} не поставлено в очередь: {e}')
+        return False
+
+
 @admin.register(Documents)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ('id', 'category', 'title', 'price', 'pages')
+    list_display = ('id', 'category', 'title', 'price', 'pages', 'has_preview')
     prepopulated_fields = {'slug': ('title',)}
     list_display_links = ('id', 'title', 'category')
     search_fields = ('title',)
@@ -90,6 +108,29 @@ class DocumentAdmin(admin.ModelAdmin):
     autocomplete_fields = ('tags',)
     form = DocumentForm
     inlines = (DocumentContentInline, DocumentFAQInline)
+    readonly_fields = ('preview',)
+    actions = ('remake_preview',)
+
+    @admin.display(description='Превью', boolean=True)
+    def has_preview(self, document):
+        return bool(document.preview_image)
+
+    @admin.display(description='Превью первой страницы')
+    def preview(self, document):
+        if not document.preview_image:
+            return 'Появится через минуту после загрузки файла.' if document.file else '—'
+        return format_html('<img src="{}" alt="" style="max-width:260px;border:1px solid #ddd">', document.preview_image.url)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if obj.file and ('file' in form.changed_data or not obj.preview_image):
+            transaction.on_commit(lambda: queue_preview(obj.pk))
+
+    @admin.action(description='Пересоздать превью первой страницы')
+    def remake_preview(self, request, queryset):
+        queued = sum(queue_preview(document.pk) for document in queryset.exclude(file=''))
+        level = messages.SUCCESS if queued else messages.ERROR
+        self.message_user(request, f'Поставлено в очередь: {queued}. Картинки появятся через минуту-две.', level)
 
     # def form_field_for_foreignkey(self, db_field, request, **kwargs):
     #     if db_field.name == "category":
@@ -113,3 +154,21 @@ class TagAdmin(admin.ModelAdmin):
 class InstructionsAdmin(admin.ModelAdmin):
     list_display = ('id', 'category', 'title',)
     form = InstructionAdminForm
+
+
+@admin.register(PopularDocument)
+class PopularDocumentAdmin(admin.ModelAdmin):
+    list_display = ('document', 'order')
+    list_editable = ('order',)
+    autocomplete_fields = ('document',)
+
+    def changelist_view(self, request, extra_context=None):
+        count = PopularDocument.objects.count()
+        if count < 8:
+            self.message_user(request, f'На главной показывается {count} из 8–12 документов. Добавьте ещё.', messages.WARNING)
+        return super().changelist_view(request, extra_context)
+
+    # The block on the home page holds at most this many.
+    def has_add_permission(self, request):
+        return PopularDocument.objects.count() < POPULAR_LIMIT and super().has_add_permission(request)
+

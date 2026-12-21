@@ -26,6 +26,24 @@ export interface DocumentItem {
   // Present once the backend serves the page content; null while none is written.
   content?: DocumentContent | null;
   faq?: DocumentFAQ[];
+  // The first page as a picture, a path on the site; null until it is made after an upload.
+  preview?: DocumentPreview | null;
+  // Whether the letter carries filling instructions besides the document.
+  has_instructions?: boolean;
+}
+
+export interface DocumentPreview {
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface RelatedDocument {
+  id: number;
+  title: string;
+  url: string;
+  description: string;
+  pages: number | null;
 }
 
 export interface LawyerInfo {
@@ -73,6 +91,8 @@ export interface CategoryDocument {
 export interface CategoryPathData {
   category: Category;
   document: DocumentItem | null;
+  // Only on document pages.
+  related?: RelatedDocument[];
 }
 
 export interface SidebarItem {
@@ -135,6 +155,7 @@ export interface CatalogDocument {
   id: number;
   title: string;
   url: string;
+  description: string;
   tags: string[];
 }
 

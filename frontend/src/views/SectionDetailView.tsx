@@ -28,7 +28,9 @@ export default function SectionDetailView({ title, description, categoryTitle, c
 
       <div className="mx-auto max-w-[1400px] px-6 pb-20 pt-12 md:px-16 lg:px-24">
         <div className="enter mb-14 max-w-3xl" style={enter({ y: 20 })}>
-          <div className="mb-4 text-[10px] uppercase tracking-[0.24em] text-[#C62828]">Подраздел</div>
+          <div className="mb-4 text-[10px] uppercase tracking-[0.24em] text-[#C62828]">
+            Подраздел · {withCount(documents.length, DOCUMENTS)}
+          </div>
           <h1
             className={`font-display mb-6 font-black leading-[0.98] tracking-[-0.04em] text-[#1C1915] ${
               title.length > 32 ? 'text-[32px] sm:text-[40px] md:text-[56px]' : 'text-[40px] sm:text-[48px] md:text-[76px]'

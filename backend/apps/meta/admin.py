@@ -3,7 +3,7 @@ from django.contrib import admin
 from django.shortcuts import redirect
 from django.urls import reverse
 
-from .models import MetaTags, SiteSettings
+from .models import MetaTags, Redirect, SiteSettings
 
 
 @admin.register(MetaTags)
@@ -50,3 +50,12 @@ class SiteSettingsAdmin(admin.ModelAdmin):
     if SiteSettings.objects.exists():
       return redirect(reverse('admin:meta_sitesettings_change', args=[1]))
     return redirect(reverse('admin:meta_sitesettings_add'))
+
+
+@admin.register(Redirect)
+class RedirectAdmin(admin.ModelAdmin):
+  list_display = ('old_path', 'new_path', 'auto', 'created_at')
+  search_fields = ('old_path', 'new_path')
+  list_filter = ('auto',)
+  readonly_fields = ('auto', 'created_at')
+

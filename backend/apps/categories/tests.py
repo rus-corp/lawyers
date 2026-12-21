@@ -1,11 +1,20 @@
+import os
+import tempfile
 from datetime import date
+from io import BytesIO
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from PIL import Image, ImageDraw
 from rest_framework.test import APIClient
-from apps.meta.models import MetaTags
+from apps.meta.models import MetaTags, Redirect
 from .forms import DocumentForm
-from .models import Category, DocumentContent, DocumentFAQ, Documents, Lawyer, Tag
+from .models import Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, PopularDocument, Tag
+from .previews import encode_webp, make_preview
+from .tasks import make_document_preview
 
 
 class CategoryURLTests(TestCase):
@@ -268,3 +277,186 @@ class DocumentPageContentTests(TestCase):
     self.assertEqual(self.document.content.lead, 'Вступление из админки')
     self.assertEqual(list(self.document.faq.values_list('question', flat=True)), ['Сколько длится рассмотрение?'])
 
+
+
+class RelatedDocumentsTests(TestCase):
+  def setUp(self):
+    self.client = APIClient()
+    self.root = Category.objects.create(title='Семья', slug='family')
+    self.group = Category.objects.create(title='Алименты', slug='alimony', parent=self.root)
+    self.other_group = Category.objects.create(title='Развод', slug='divorce', parent=self.root)
+    self.documents = []
+    for letter in 'abcde':
+      leaf = Category.objects.create(title=f'Иск {letter}', slug=f'claim-{letter}', parent=self.group)
+      self.documents.append(Documents.objects.create(title=f'Иск {letter}', slug=f'doc-{letter}', category=leaf))
+    leaf = Category.objects.create(title='Иск о разводе', slug='divorce-claim', parent=self.other_group)
+    self.divorce = Documents.objects.create(title='Иск о разводе', slug='divorce-doc', category=leaf)
+
+  def related(self, path):
+    return self.client.get(f'/api/categories/path/{path}/').data['related']
+
+  def test_neighbours_follow_the_document_and_wrap_around(self):
+    self.assertEqual([item['title'] for item in self.related('family/alimony/claim-c')], ['Иск d', 'Иск e', 'Иск a', 'Иск b'])
+    self.assertEqual(self.related('family/alimony/claim-c')[0]['url'], '/categories/family/alimony/claim-d')
+
+  def test_small_group_is_filled_from_the_section(self):
+    related = self.related('family/divorce/divorce-claim')
+    self.assertEqual(len(related), 4)
+    self.assertEqual(related[0]['url'], '/categories/family/alimony/claim-a')
+
+  def test_document_page_reports_preview_and_instructions(self):
+    data = self.client.get('/api/categories/path/family/alimony/claim-a/').data['document']
+    self.assertIsNone(data['preview'])
+    self.assertFalse(data['has_instructions'])
+    Instructions.objects.create(title='Как заполнить', category=self.root, file='instructions/howto.docx')
+    Documents.objects.filter(pk=self.documents[0].pk).update(preview_image='previews/doc-a.webp', preview_width=800, preview_height=1131)
+    data = self.client.get('/api/categories/path/family/alimony/claim-a/').data['document']
+    self.assertEqual(data['preview'], {'url': '/media/previews/doc-a.webp', 'width': 800, 'height': 1131})
+    self.assertTrue(data['has_instructions'])
+
+
+class PreviewTests(TestCase):
+  def setUp(self):
+    self.media = tempfile.TemporaryDirectory()
+    self.addCleanup(self.media.cleanup)
+    media = override_settings(MEDIA_ROOT=self.media.name)
+    media.enable()
+    self.addCleanup(media.disable)
+    self.leaf = Category.objects.create(title='Лист', slug='leaf')
+    self.document = Documents.objects.create(
+      title='Документ', slug='doc', category=self.leaf, file=SimpleUploadedFile('doc.docx', b'docx'))
+
+  def page(self):
+    # A sheet of text: noise compresses badly, like real lines of type.
+    image = Image.effect_noise((1240, 1754), 40).convert('RGB')
+    ImageDraw.Draw(image).rectangle((100, 100, 1140, 300), fill='white')
+    return image
+
+  def test_picture_is_webp_within_the_size_limit(self):
+    data, width, height = encode_webp(self.page())
+    self.assertLessEqual(len(data), 100 * 1024)
+    self.assertLessEqual(width, 800)
+    with Image.open(BytesIO(data)) as picture:
+      self.assertEqual((picture.format, picture.size), ('WEBP', (width, height)))
+
+  def test_preview_is_saved_without_touching_the_sitemap_date(self):
+    changed = Documents.objects.get(pk=self.document.pk).updated_at
+    with patch('apps.categories.previews.render_first_page', return_value=self.page()):
+      make_preview(self.document)
+      first = Documents.objects.get(pk=self.document.pk)
+      make_preview(first)
+    document = Documents.objects.get(pk=self.document.pk)
+    self.assertTrue(document.preview_image.name.startswith('previews/doc'))
+    with Image.open(document.preview_image.path) as picture:
+      self.assertEqual(picture.size, (document.preview_width, document.preview_height))
+    self.assertEqual(document.updated_at, changed)
+    # The picture made first was replaced, not left behind.
+    self.assertEqual(os.listdir(os.path.join(self.media.name, 'previews')), [os.path.basename(document.preview_image.name)])
+
+  def test_failed_conversion_is_logged(self):
+    with patch('apps.categories.tasks.make_preview', side_effect=RuntimeError('soffice not found')):
+      with self.assertLogs('django', level='ERROR') as logs:
+        make_document_preview(self.document.pk)
+    self.assertIn('soffice not found', logs.output[0])
+
+  @patch('apps.categories.tasks.make_document_preview.delay')
+  def test_upload_in_admin_queues_a_preview(self, delay):
+    self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
+    data = {
+      'title': 'Документ', 'slug': 'doc', 'category': self.leaf.pk, 'price': 0, 'description': '', 'pages': '',
+      'file': SimpleUploadedFile('new.docx', b'new docx'),
+      'content-TOTAL_FORMS': 0, 'content-INITIAL_FORMS': 0, 'content-MIN_NUM_FORMS': 0, 'content-MAX_NUM_FORMS': 1,
+      'faq-TOTAL_FORMS': 0, 'faq-INITIAL_FORMS': 0, 'faq-MIN_NUM_FORMS': 0, 'faq-MAX_NUM_FORMS': 1000,
+    }
+    with self.captureOnCommitCallbacks(execute=True):
+      response = self.client.post(f'/admin/categories/documents/{self.document.pk}/change/', data)
+    self.assertEqual(response.status_code, 302)
+    delay.assert_called_once_with(self.document.pk)
+
+
+class PopularDocumentsTests(TestCase):
+  def setUp(self):
+    self.client = APIClient()
+    root = Category.objects.create(title='Семья', slug='family')
+    group = Category.objects.create(title='Алименты', slug='alimony', parent=root)
+    self.documents = []
+    for number in range(13):
+      leaf = Category.objects.create(title=f'Иск {number}', slug=f'claim-{number}', parent=group)
+      self.documents.append(Documents.objects.create(title=f'Иск {number}', slug=f'doc-{number}', category=leaf))
+
+  def test_home_page_list_follows_the_admin_order(self):
+    PopularDocument.objects.create(document=self.documents[2], order=1)
+    PopularDocument.objects.create(document=self.documents[0], order=0)
+    data = self.client.get('/api/categories/popular/').data
+    self.assertEqual([item['title'] for item in data], ['Иск 0', 'Иск 2'])
+    self.assertEqual(data[0]['url'], '/categories/family/alimony/claim-0')
+
+  def test_admin_stops_adding_at_twelve(self):
+    self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
+    for document in self.documents[:12]:
+      PopularDocument.objects.create(document=document)
+    self.assertEqual(len(self.client.get('/api/categories/popular/').data), 12)
+    self.assertEqual(self.client.get('/admin/categories/populardocument/add/').status_code, 403)
+    self.assertEqual(self.client.get('/admin/categories/populardocument/').status_code, 200)
+
+
+class RedirectTests(TestCase):
+  def setUp(self):
+    self.client = APIClient()
+    self.root = Category.objects.create(title='Семья', slug='family')
+    self.group = Category.objects.create(title='Брачный договор', slug='brachnyj-dogovor', parent=self.root)
+    self.leaf = Category.objects.create(title='Брачный договор', slug='brachnyj-dogovord', parent=self.group)
+    Documents.objects.create(title='Брачный договор', slug='doc', category=self.leaf)
+
+  def redirects(self):
+    return dict(Redirect.objects.values_list('old_path', 'new_path'))
+
+  def test_new_slug_redirects_the_old_address(self):
+    self.leaf.slug = 'brachnyj-dogovor-2'
+    self.leaf.save()
+    self.assertEqual(self.redirects(), {
+      '/categories/family/brachnyj-dogovor/brachnyj-dogovord': '/categories/family/brachnyj-dogovor/brachnyj-dogovor-2'})
+    self.assertEqual(self.client.get('/api/redirects/').data, [{
+      'old_path': '/categories/family/brachnyj-dogovor/brachnyj-dogovord',
+      'new_path': '/categories/family/brachnyj-dogovor/brachnyj-dogovor-2'}])
+
+  def test_pages_below_move_with_their_parent(self):
+    self.group.slug = 'brak'
+    self.group.save()
+    self.assertEqual(self.redirects(), {
+      '/categories/family/brachnyj-dogovor': '/categories/family/brak',
+      '/categories/family/brachnyj-dogovor/brachnyj-dogovord': '/categories/family/brak/brachnyj-dogovord'})
+
+  def test_moves_in_a_row_lead_straight_to_the_last_address(self):
+    for slug in ('second', 'third'):
+      self.leaf.slug = slug
+      self.leaf.save()
+    target = '/categories/family/brachnyj-dogovor/third'
+    self.assertEqual(self.redirects(), {
+      '/categories/family/brachnyj-dogovor/brachnyj-dogovord': target,
+      '/categories/family/brachnyj-dogovor/second': target})
+    # Back to the first address: it is a live page again and is not redirected.
+    self.leaf.slug = 'brachnyj-dogovord'
+    self.leaf.save()
+    self.assertNotIn('/categories/family/brachnyj-dogovor/brachnyj-dogovord', self.redirects())
+
+  def test_other_changes_add_nothing(self):
+    self.leaf.title = 'Новое название'
+    self.leaf.save()
+    self.assertEqual(self.redirects(), {})
+
+  def test_category_change_in_admin_adds_the_redirect(self):
+    self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
+    response = self.client.post(f'/admin/categories/category/{self.leaf.pk}/change/', {
+      'title': self.leaf.title, 'slug': 'obrazec', 'parent': self.group.pk, 'description': ''})
+    self.assertEqual(response.status_code, 302)
+    self.assertEqual(self.redirects(), {
+      '/categories/family/brachnyj-dogovor/brachnyj-dogovord': '/categories/family/brachnyj-dogovor/obrazec'})
+
+  def test_manual_redirect_is_normalized(self):
+    redirect = Redirect(old_path='https://pravo-dok.ru/categories/old/', new_path='categories/new')
+    redirect.full_clean()
+    redirect.save()
+    self.assertEqual((redirect.old_path, redirect.new_path), ('/categories/old', '/categories/new'))
+    with self.assertRaises(ValidationError):
+      Redirect(old_path='/a', new_path='/a/').full_clean()

@@ -19,6 +19,7 @@ export default function YandexMetrika({ id }: { id: string }) {
               k.async=1,k.src=r,a.parentNode.insertBefore(k,a)
             })(window, document, "script", "https://mc.yandex.ru/metrika/tag.js", "ym");
 
+            window.ymCounterId = ${id};
             ym(${id}, "init", {
               clickmap:true,
               trackLinks:true,

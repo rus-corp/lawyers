@@ -6,7 +6,13 @@ interface Props {
 
 export default function Logo({ variant = 'bar', className = '' }: Props) {
   return (
-    <span className={`font-display flex items-center select-none font-black ${className}`} style={{ letterSpacing: '-0.01em' }}>
+    // The letters are split into pieces for the styling; screen readers get the name in one word.
+    <span
+      role="img"
+      aria-label="ПРАВОДОК"
+      className={`font-display flex items-center select-none font-black ${className}`}
+      style={{ letterSpacing: '-0.01em' }}
+    >
       ПРАВ
       {variant === 'flat' ? (
         <span className="text-[#1B4FD8]">О</span>

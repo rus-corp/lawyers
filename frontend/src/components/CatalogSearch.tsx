@@ -16,8 +16,18 @@ const KIND: Record<SearchKind, { label: string; color: string }> = {
 
 const KIND_ORDER: SearchKind[] = ['document', 'section', 'category'];
 
-function search(items: SearchItem[], query: string): SearchItem[] {
-  const tokens = normalize(query).split(/\s+/).filter(Boolean);
+// Russian words change their endings: «алименты» has to find «о взыскании алиментов».
+// A word is cut down to its stem, which every form of it contains; words of three letters are kept whole.
+const ENDING = /(иями|ями|ами|ией|ием|иях|ого|его|ому|ему|ыми|ими|ов|ев|ей|ий|ый|ой|ая|яя|ое|ее|ие|ые|ия|ья|ью|ом|ем|ам|ям|ах|ях|ую|юю|а|я|ы|и|е|о|у|ю|ь|й)$/;
+
+export function stem(word: string): string {
+  if (word.length <= 3) return word;
+  const cut = word.replace(ENDING, '');
+  return cut.length >= 3 ? cut : word;
+}
+
+export function search(items: SearchItem[], query: string): SearchItem[] {
+  const tokens = normalize(query).split(/[\s,.;:«»"()-]+/).filter(Boolean).map(stem);
   if (tokens.length === 0) return [];
   return items
     .map(item => {
@@ -38,9 +48,10 @@ function search(items: SearchItem[], query: string): SearchItem[] {
 interface Props {
   items: SearchItem[];
   placeholder: string;
+  autoFocus?: boolean;
 }
 
-export default function CatalogSearch({ items, placeholder }: Props) {
+export default function CatalogSearch({ items, placeholder, autoFocus = false }: Props) {
   const router = useRouter();
   const listId = useId();
   const blurTimer = useRef(0);
@@ -90,6 +101,7 @@ export default function CatalogSearch({ items, placeholder }: Props) {
           aria-controls={listId}
           aria-autocomplete="list"
           autoComplete="off"
+          autoFocus={autoFocus}
           value={query}
           placeholder={placeholder}
           onChange={event => {

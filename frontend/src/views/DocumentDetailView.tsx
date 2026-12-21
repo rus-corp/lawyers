@@ -9,8 +9,9 @@ import Logo from '@/components/Logo';
 import PlainText from '@/components/PlainText';
 import { enter } from '@/lib/enter';
 import { createOrder, fetchPaymentsEnabled } from '@/lib/api';
+import { reachGoal } from '@/lib/metrika';
 import { PAGES, formatDate, formatPrice, pad2, withCount } from '@/lib/text';
-import type { Breadcrumb, DocumentFAQ, LawyerInfo } from '@/lib/types';
+import type { Breadcrumb, DocumentFAQ, DocumentPreview, LawyerInfo, RelatedDocument } from '@/lib/types';
 
 export interface InfoBlock {
   title: string;
@@ -22,23 +23,27 @@ export interface InfoBlock {
 export interface ContentSection {
   id: string;
   title: string;
+  // its entry in the table of contents
+  short: string;
   text: string;
 }
 
 interface Props {
-  document: { id: number; title: string; price: number; pages: number | null; tags: string[] };
+  document: { id: number; title: string; price: number; pages: number | null; tags: string[]; hasInstructions: boolean };
   heading: string;
   breadcrumbs: Breadcrumb[];
   // shown when the document has no lead of its own
   description?: string;
   lead: string;
   preview: string;
+  previewImage: DocumentPreview | null;
   sections: ContentSection[];
   faq: DocumentFAQ[];
   review: { lawyer: LawyerInfo | null; date: string | null } | null;
   infoBlocks: InfoBlock[];
   instruction: { title: string; html: string } | null;
   initialPaymentsEnabled: boolean;
+  related: RelatedDocument[];
 }
 
 const DEFAULT_MESSAGE = 'Документ будет отправлен на указанную почту в течение нескольких минут.';
@@ -62,12 +67,14 @@ export default function DocumentDetailView({
   description,
   lead,
   preview,
+  previewImage,
   sections,
   faq,
   review,
   infoBlocks,
   instruction,
   initialPaymentsEnabled,
+  related,
 }: Props) {
   const router = useRouter();
   const [emailOpen, setEmailOpen] = useState(false);
@@ -97,8 +104,22 @@ export default function DocumentDetailView({
     }
     const response = await createOrder({ description: String(doc.id), user_email: email });
     if (response.status !== 202) throw new Error('Unexpected response');
+    reachGoal('doc_order');
     return response.data?.message || DEFAULT_MESSAGE;
   };
+
+  const contents = [
+    ...sections.map(section => ({ href: `#about-${section.id}`, label: section.short })),
+    ...(faq.length > 0 ? [{ href: '#faq-title', label: 'Вопросы и ответы' }] : []),
+  ];
+
+  const format = [
+    'Формат Word (.docx)',
+    doc.pages ? withCount(doc.pages, PAGES) : '',
+    doc.hasInstructions ? 'инструкция по заполнению внутри' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const meta = [
     { label: 'Категория', value: parents[0]?.title },
@@ -192,11 +213,32 @@ export default function DocumentDetailView({
               </div>
             )}
 
+            {/* Table of contents. Without entrance animation: the links are in the HTML as is. */}
+            {contents.length > 0 && (
+              <nav aria-label="Содержание страницы" className="mb-14 border-t border-[#E8E4DE] pt-6">
+                <div className="font-display mb-4 text-[10px] uppercase tracking-[0.24em] text-[#C62828]">Содержание</div>
+                <ol className="flex flex-wrap gap-x-7 gap-y-3">
+                  {contents.map((item, index) => (
+                    <li key={item.href}>
+                      <a
+                        href={item.href}
+                        data-cursor="pointer"
+                        className="font-display text-[13px] font-medium text-[#1C1915] underline decoration-[#E8E4DE] underline-offset-[6px] transition-colors hover:text-[#C62828] hover:decoration-[#C62828]"
+                      >
+                        <span className="mr-2 text-[10px] text-[#8C8880]">{pad2(index + 1)}</span>
+                        {item.label}
+                      </a>
+                    </li>
+                  ))}
+                </ol>
+              </nav>
+            )}
+
             {/* Document content — reading mode */}
             <div
               style={enter({ y: 30, scale: 0.98, duration: 0.9, delay: 0.7, expo: true })}
               className="enter relative"
-              aria-hidden={preview ? undefined : true}
+              aria-hidden={preview || previewImage ? undefined : true}
             >
               {/* Paper depth effect */}
               <div className="absolute -bottom-3 -right-3 inset-x-3 h-full bg-[#1C1915] opacity-[0.04] rounded-sm" />
@@ -204,10 +246,31 @@ export default function DocumentDetailView({
 
               {/* Document paper */}
               <div
-                className="relative bg-[#FEFCF9] border border-[#E0DAD3] p-6 sm:p-10 md:p-14"
+                className={`relative bg-[#FEFCF9] border border-[#E0DAD3] ${previewImage ? '' : 'p-6 sm:p-10 md:p-14'}`}
                 style={{ boxShadow: '0 20px 60px rgba(28,25,21,0.1), 0 4px 16px rgba(28,25,21,0.06)' }}
               >
-                {preview ? (
+                {previewImage ? (
+                  <a
+                    href={previewImage.url}
+                    target="_blank"
+                    rel="noopener"
+                    data-cursor="pointer"
+                    className="block max-h-[620px] overflow-hidden md:max-h-[820px]"
+                    style={{ maskImage: PREVIEW_FADE, WebkitMaskImage: PREVIEW_FADE }}
+                  >
+                    {/* Served by nginx from /media as it is: already sized and compressed when it was made. */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={previewImage.url}
+                      alt={`Образец: ${doc.title}`}
+                      width={previewImage.width}
+                      height={previewImage.height}
+                      loading="lazy"
+                      decoding="async"
+                      className="block h-auto w-full"
+                    />
+                  </a>
+                ) : preview ? (
                   <div
                     className="max-h-[560px] overflow-hidden py-2 md:max-h-[760px]"
                     style={{ maskImage: PREVIEW_FADE, WebkitMaskImage: PREVIEW_FADE }}
@@ -239,10 +302,33 @@ export default function DocumentDetailView({
                 )}
               </div>
             </div>
-            {preview && (
-              <p className="font-body mt-6 text-[12px] text-[#8C8880]">
-                Начало шаблона. Полный документ в формате DOCX придёт на почту.
-              </p>
+            {previewImage ? (
+              <>
+                <p className="font-body mt-6 text-[12px] text-[#8C8880]">
+                  Первая страница шаблона. Полный документ в формате DOCX придёт на почту.
+                </p>
+                {preview && (
+                  <details className="group mt-6 border-t border-[#E8E4DE] pt-5">
+                    <summary
+                      data-cursor="pointer"
+                      className="font-display flex cursor-pointer list-none items-center justify-between gap-4 text-[11px] uppercase tracking-[0.18em] text-[#8C8880] hover:text-[#C62828] [&::-webkit-details-marker]:hidden"
+                    >
+                      Начало текста шаблона
+                      <span aria-hidden="true" className="text-[18px] text-[#C62828] transition-transform duration-300 group-open:rotate-45">+</span>
+                    </summary>
+                    <PlainText
+                      text={preview}
+                      className={`mt-5 space-y-5 break-words font-mono text-[12px] leading-[1.9] text-[#3D3935] sm:text-[13px] ${LIST_STYLES}`}
+                    />
+                  </details>
+                )}
+              </>
+            ) : (
+              preview && (
+                <p className="font-body mt-6 text-[12px] text-[#8C8880]">
+                  Начало шаблона. Полный документ в формате DOCX придёт на почту.
+                </p>
+              )
             )}
           </div>
 
@@ -268,7 +354,8 @@ export default function DocumentDetailView({
               >
                 Получить по электронной почте
               </button>
-              <div className="font-body mt-5 flex items-center gap-2 text-[11px] text-[#8C8880]">
+              <div className="font-body mt-4 text-[12px] leading-relaxed text-[#1C1915]">{format}</div>
+              <div className="font-body mt-3 flex items-center gap-2 text-[11px] text-[#8C8880]">
                 <span className="text-[#1B4FD8]">◆</span>
                 {paymentsEnabled ? 'Документ придёт вложением после оплаты' : 'Документ придёт вложением в письме'}
               </div>
@@ -348,7 +435,7 @@ export default function DocumentDetailView({
                   <div className="mb-3 text-[10px] tracking-[0.18em] text-[#C62828]">{pad2(index + 1)}</div>
                   <h2
                     id={`about-${section.id}`}
-                    className="font-display mb-6 text-[28px] font-black leading-tight tracking-[-0.03em] text-[#1C1915] md:text-[36px]"
+                    className="scroll-mt-32 font-display mb-6 text-[28px] font-black leading-tight tracking-[-0.03em] text-[#1C1915] md:text-[36px]"
                   >
                     {section.title}
                   </h2>
@@ -407,7 +494,7 @@ export default function DocumentDetailView({
               <div className="mb-3 text-[10px] uppercase tracking-[0.24em] text-[#C62828]">Вопросы и ответы</div>
               <h2
                 id="faq-title"
-                className="font-display mb-10 text-[32px] font-black leading-tight tracking-[-0.03em] text-[#1C1915] md:text-[46px]"
+                className="scroll-mt-32 font-display mb-10 text-[32px] font-black leading-tight tracking-[-0.03em] text-[#1C1915] md:text-[46px]"
               >
                 Частые вопросы
               </h2>
@@ -430,6 +517,39 @@ export default function DocumentDetailView({
                   </details>
                 ))}
               </div>
+            </div>
+          </section>
+        )}
+
+        {related.length > 0 && (
+          <section aria-labelledby="related-title" className="mt-24 border-t border-[#E8E4DE] pt-14">
+            <div className="mb-3 text-[10px] uppercase tracking-[0.24em] text-[#C62828]">Похожие документы</div>
+            <h2
+              id="related-title"
+              className="font-display mb-10 text-[32px] font-black leading-tight tracking-[-0.03em] text-[#1C1915] md:text-[46px]"
+            >
+              С этим документом скачивают
+            </h2>
+            <div className={`grid border-l border-t border-[#E8E4DE] sm:grid-cols-2 ${related.length > 3 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+              {related.map(item => (
+                <Link
+                  key={item.id}
+                  href={item.url}
+                  data-cursor="pointer"
+                  className="group flex flex-col border-b border-r border-[#E8E4DE] p-7 transition-colors hover:bg-[#FEFCF9]"
+                >
+                  <span className="font-display text-[17px] font-bold leading-snug text-[#1C1915] transition-colors group-hover:text-[#C62828]">
+                    {item.title}
+                  </span>
+                  {item.description && (
+                    <span className="font-body mt-3 line-clamp-3 text-[13px] leading-relaxed text-[#6A6662]">{item.description}</span>
+                  )}
+                  <span className="font-display mt-auto pt-6 text-[11px] uppercase tracking-[0.15em] text-[#8C8880]">
+                    {item.pages ? `DOCX · ${withCount(item.pages, PAGES)}` : 'DOCX'}
+                    <span className="ml-2 text-[#C62828]">→</span>
+                  </span>
+                </Link>
+              ))}
             </div>
           </section>
         )}

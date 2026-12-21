@@ -6,8 +6,8 @@ import dynamic from 'next/dynamic';
 import { motion, useScroll, useTransform, useMotionValue, useSpring, useInView, AnimatePresence } from 'framer-motion';
 import FolderCard from '@/components/FolderCard';
 import CatalogSearch from '@/components/CatalogSearch';
-import { TEMPLATES, pad2, withCount } from '@/lib/text';
-import type { SearchItem } from '@/lib/types';
+import { PAGES, TEMPLATES, pad2, withCount } from '@/lib/text';
+import type { RelatedDocument, SearchItem } from '@/lib/types';
 import { enter } from '@/lib/enter';
 
 interface HomeCategory {
@@ -21,6 +21,7 @@ interface Props {
   categories: HomeCategory[];
   totalDocs: number | null;
   searchIndex: SearchItem[];
+  popular: RelatedDocument[];
 }
 
 const ACCENTS = ['#C62828', '#1B4FD8', '#1B4FD8', '#C62828'];
@@ -320,7 +321,7 @@ function RequestsSection() {
   );
 }
 
-export default function HomeView({ categories, totalDocs, searchIndex }: Props) {
+export default function HomeView({ categories, totalDocs, searchIndex, popular }: Props) {
   const [catHovered, setCatHovered] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mouseX = useMotionValue(0);
@@ -561,6 +562,43 @@ export default function HomeView({ categories, totalDocs, searchIndex }: Props) 
 
         </div>
       </section>
+
+      {/* ── ПОПУЛЯРНЫЕ ДОКУМЕНТЫ: the list is chosen in the admin panel. No entrance animation, so the links are in the HTML. ── */}
+      {popular.length > 0 && (
+        <section aria-labelledby="popular-title" className="pb-28">
+          <div className="max-w-[1400px] mx-auto px-5 sm:px-8 md:px-16 lg:px-24">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-4 h-[1px] bg-[#C62828]" />
+              <span className="font-display text-[11px] tracking-[0.25em] uppercase text-[#8C8880]">Чаще всего заказывают</span>
+            </div>
+            <h2 id="popular-title" className="font-display mb-10 text-[40px] md:text-[60px] font-black text-[#1C1915] leading-none">
+              Популярные документы
+            </h2>
+            <div className="grid border-l border-t border-[#E8E4DE] sm:grid-cols-2 lg:grid-cols-4">
+              {popular.map((document, index) => (
+                <Link
+                  key={document.id}
+                  href={document.url}
+                  data-cursor="document"
+                  className="group flex min-h-48 flex-col border-b border-r border-[#E8E4DE] bg-white p-7 transition-colors hover:bg-[#FEFCF9]"
+                >
+                  <span className="mb-5 text-[10px] tracking-[0.18em] text-[#C62828]">{pad2(index + 1)}</span>
+                  <span className="font-display text-[17px] font-bold leading-snug text-[#1C1915] transition-colors group-hover:text-[#C62828]">
+                    {document.title}
+                  </span>
+                  {document.description && (
+                    <span className="font-body mt-3 line-clamp-2 text-[12px] leading-relaxed text-[#8C8880]">{document.description}</span>
+                  )}
+                  <span className="font-display mt-auto pt-6 text-[11px] uppercase tracking-[0.15em] text-[#8C8880]">
+                    {document.pages ? `DOCX · ${withCount(document.pages, PAGES)}` : 'DOCX'}
+                    <span className="ml-2 text-[#C62828]">→</span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ── ЗАПРОСЫ ── */}
       <RequestsSection />

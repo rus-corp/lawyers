@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Category, DocumentContent, DocumentFAQ, Documents, Lawyer
+from .models import Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -43,14 +43,42 @@ class DocumentsSerializer(serializers.ModelSerializer):
   tags = serializers.SlugRelatedField(many=True, read_only=True, slug_field='title')
   content = serializers.SerializerMethodField()
   faq = DocumentFAQSerializer(many=True, read_only=True)
+  preview = serializers.SerializerMethodField()
+  has_instructions = serializers.SerializerMethodField()
   
   class Meta:
     model = Documents
-    fields = ('id', 'title', 'slug', 'category', 'price', 'url', 'description', 'pages', 'tags', 'content', 'faq')
+    fields = ('id', 'title', 'slug', 'category', 'price', 'url', 'description', 'pages', 'tags', 'content', 'faq',
+              'preview', 'has_instructions')
 
   def get_content(self, document):
     content = getattr(document, 'content', None)
     return DocumentContentSerializer(content).data if content else None
+
+  def get_preview(self, document):
+    # A path on the site itself, served by nginx from /media/.
+    if not document.preview_image:
+      return None
+    return {'url': document.preview_image.url, 'width': document.preview_width, 'height': document.preview_height}
+
+  def get_has_instructions(self, document):
+    # The same instructions the letter attaches: those of the document's category and its parents.
+    if not document.category:
+      return False
+    return (Instructions.objects
+      .filter(category__in=document.category.get_ancestors(include_self=True))
+      .exclude(file='').exists())
+
+
+class RelatedDocumentSerializer(serializers.ModelSerializer):
+  url = serializers.SerializerMethodField()
+
+  class Meta:
+    model = Documents
+    fields = ('id', 'title', 'url', 'description', 'pages')
+
+  def get_url(self, document):
+    return self.context['urls'][document.pk]
 
 
 
