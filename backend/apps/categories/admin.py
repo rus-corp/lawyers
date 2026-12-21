@@ -98,13 +98,28 @@ def queue_preview(document_id):
         return False
 
 
+class PreviewFilter(admin.SimpleListFilter):
+    title = 'превью'
+    parameter_name = 'preview'
+
+    def lookups(self, request, model_admin):
+        return (('yes', 'Есть'), ('no', 'Нет'))
+
+    def queryset(self, request, queryset):
+        if self.value() == 'yes':
+            return queryset.exclude(preview_image='')
+        if self.value() == 'no':
+            return queryset.filter(preview_image='')
+        return queryset
+
+
 @admin.register(Documents)
 class DocumentAdmin(admin.ModelAdmin):
     list_display = ('id', 'category', 'title', 'price', 'pages', 'has_preview')
     prepopulated_fields = {'slug': ('title',)}
     list_display_links = ('id', 'title', 'category')
     search_fields = ('title',)
-    list_filter = ('title',)
+    list_filter = (PreviewFilter, 'title')
     autocomplete_fields = ('tags',)
     form = DocumentForm
     inlines = (DocumentContentInline, DocumentFAQInline)

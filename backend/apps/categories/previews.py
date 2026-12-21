@@ -16,20 +16,33 @@ QUALITIES = (80, 70, 60, 50)
 CONVERT_TIMEOUT = 150
 
 
+class PreviewError(Exception):
+  """The file could not be drawn; the message says why, in words for the admin panel."""
+
+
 def render_first_page(path: str) -> Image.Image:
   with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     # A copy with a plain name: LibreOffice names its output after the input.
     source = work / f'document{Path(path).suffix.lower() or ".docx"}'
     shutil.copyfile(path, source)
-    subprocess.run(
+    converted = subprocess.run(
       # A profile of its own per run, so parallel conversions do not lock each other out.
       ['soffice', f'-env:UserInstallation=file://{work}/profile', '--headless', '--norestore',
        '--convert-to', 'pdf', '--outdir', str(work), str(source)],
-      check=True, capture_output=True, timeout=CONVERT_TIMEOUT)
-    subprocess.run(
-      ['pdftoppm', '-f', '1', '-l', '1', '-r', '150', '-png', '-singlefile', str(work / 'document.pdf'), str(work / 'page')],
-      check=True, capture_output=True, timeout=60)
+      capture_output=True, text=True, timeout=CONVERT_TIMEOUT)
+    pdf = work / 'document.pdf'
+    # LibreOffice reports success even when it could not read the file; it just writes no PDF.
+    if not pdf.exists() or pdf.stat().st_size == 0:
+      details = (converted.stderr or converted.stdout).strip()[-300:]
+      raise PreviewError(
+        f'LibreOffice не смог открыть файл {Path(path).name}: вероятно, он повреждён или это не документ Word'
+        + (f' ({details})' if details else ''))
+    drawn = subprocess.run(
+      ['pdftoppm', '-f', '1', '-l', '1', '-r', '150', '-png', '-singlefile', str(pdf), str(work / 'page')],
+      capture_output=True, text=True, timeout=60)
+    if drawn.returncode != 0:
+      raise PreviewError(f'Не удалось нарисовать первую страницу: {drawn.stderr.strip()[-300:]}')
     with Image.open(work / 'page.png') as page:
       return page.convert('RGB')
 

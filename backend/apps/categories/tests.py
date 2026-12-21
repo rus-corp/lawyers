@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 from datetime import date
 from io import BytesIO
@@ -13,7 +14,7 @@ from rest_framework.test import APIClient
 from apps.meta.models import MetaTags, Redirect
 from .forms import DocumentForm
 from .models import Category, DocumentContent, DocumentFAQ, Documents, Instructions, Lawyer, PopularDocument, Tag
-from .previews import encode_webp, make_preview
+from .previews import PreviewError, encode_webp, make_preview, render_first_page
 from .tasks import make_document_preview
 
 
@@ -352,6 +353,19 @@ class PreviewTests(TestCase):
     self.assertEqual(document.updated_at, changed)
     # The picture made first was replaced, not left behind.
     self.assertEqual(os.listdir(os.path.join(self.media.name, 'previews')), [os.path.basename(document.preview_image.name)])
+
+  @patch('apps.categories.previews.subprocess.run')
+  def test_unreadable_file_is_named_in_the_error(self, run):
+    # LibreOffice exits with 0 and writes no PDF when it cannot read the file.
+    run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='Error: source file could not be loaded')
+    with self.assertRaisesMessage(PreviewError, 'LibreOffice не смог открыть файл doc.docx'):
+      render_first_page(self.document.file.path)
+    self.assertEqual(run.call_count, 1)
+
+  def test_documents_without_preview_can_be_listed(self):
+    self.client.force_login(get_user_model().objects.create_superuser('admin', 'admin@example.com', 'password'))
+    page = self.client.get('/admin/categories/documents/?preview=no')
+    self.assertContains(page, 'Документ')
 
   def test_failed_conversion_is_logged(self):
     with patch('apps.categories.tasks.make_preview', side_effect=RuntimeError('soffice not found')):
